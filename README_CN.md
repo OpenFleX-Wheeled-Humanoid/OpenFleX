@@ -74,7 +74,6 @@ openflex_all/
         │   └── openarmx_head_description/
         ├── openflex_vr_bridge/          # VR姿态桥接
         ├── openflex_EXO/                # 外骨骼遥操作
-        └── openflex_moveit_nav2/        # MoveIt2和Nav2
 ```
 
 ## 产品参数

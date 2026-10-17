@@ -1693,7 +1693,7 @@ install_python_drivers() {
 install_vr_software() {
   local apk_dir="${OPENFLEX_ROOT}/openflex_vr_apk/apk"
   local pico_apk="${apk_dir}/pico/OpenFlex.apk"
-  local quest_apk="${apk_dir}/quest/openarmx-vr-quest.apk"
+  local quest_apk="${apk_dir}/quest/openflex-vr-quest.apk"
   local apk_path=""
   local answer
   local device_choice
