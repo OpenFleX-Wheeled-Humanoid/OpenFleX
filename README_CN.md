@@ -74,6 +74,7 @@ openflex_all/
         │   └── openarmx_head_description/
         ├── openflex_vr_bridge/          # VR姿态桥接
         ├── openflex_EXO/                # 外骨骼遥操作
+        └── openflex_moveit_nav2/        # MoveIt2和Nav2
 ```
 
 ## 产品参数
@@ -325,6 +326,31 @@ OpenFlex的MoveIt2运动规划和Nav2导航集成包，提供全身协调的运�
 ## 🚀 快速上手
 
 ### 1.1 编译构建
+
+部署中心的“工作空间编译”统一扫描当前工作空间 `src` 下实际存在的 ROS 包，由 colcon 按依赖顺序编译和安装。缺少相机、VLA 等可选模块目录，或目录含 `COLCON_IGNORE` 时，该模块不参与编译。新加入的 ROS 包也会自动包含，日志会列出本次包名。已发现的包如果编译失败，任务仍会报错，不会将失败当作模块缺失跳过。
+
+也可以在当前 `openflex_ws` 目录执行：
+
+```bash
+bash src/OpenFleX/install_openflex_drivers_and_build.sh --compile --jobs 2
+# 只查看包清单与编译命令
+bash src/OpenFleX/install_openflex_drivers_and_build.sh --compile --dry-run
+```
+
+路径由脚本位置和当前工作空间解析，也可通过 `OPENFLEX_WORKSPACE` 指定。编译使用已安装的系统/驱动依赖，不会自动下载安装缺失模块。
+
+部署源码不包含项目的单元测试目录。手动构建时可用 `colcon build --base-paths src --cmake-args -DBUILD_TESTING=OFF` 关闭剩余的 lint 检查。有 `openflex_rtabmap` 时，Humble 主机应先安装 `ros-humble-navigation2`、`ros-humble-rtabmap-ros`、`ros-humble-imu-filter-madgwick` 和 `libxtensor-dev`（环境安装模式已包含这些依赖）。
+
+相机和雷达部署分两步：先把 SN/IP 保存到当前用户 `~/.openflex/cameras_config.yaml` 与 `lidar_config.yaml`；导航（`openflex_rtabmap`）启动时直接读取这两个文件。其余系统使用各自包内的参数，部署中心会把 SN/IP 覆写进这些参数文件，然后自动全量编译工作空间，让 `install/` 中的副本更新。编译完成后重启对应功能生效。
+
+被覆写的包内参数：
+
+- 相机：`openflex_head/openarmx_head_visio_h264/config/camera_serials.yaml`（头部、左右腕相机 SN）
+- 底盘相机：`swerve_bringup/config/camera_serials.yaml`（`d435.launch.py`）与 `swerve_navigation/config/camera_serials.yaml`（`mapping.launch.py use_camera:=true`），取 `cameras.base`
+- VLA：`openflex_vla/config/cameras/cameras_config.yaml`、`cameras_config_30fps.yaml`（模块存在时；只改各相机 `serial_no` 行，注释和其他参数原样保留）
+- 雷达：`livox_ros_driver2/config/MID360_config.json`（主机 IP、MID-360 设备 IP）；控制台 Livox 查看器、`msg_MID360_launch.py`、`rviz_MID360_launch.py` 和旧导航入口 `swerve_navigation` 都直接使用它。
+
+只覆写这些文件中已存在的 SN/IP 字段，其余参数（端口、点云格式、外参等）保持不变。
 
 若你使用官方预配置主机，可跳过本节，直接阅读: [openflex-说明文档(基础)-CN.md](openflex-说明文档(基础)-CN.md)
 

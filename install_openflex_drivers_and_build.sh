@@ -6,14 +6,14 @@ HOME_OPENFLEX_ROOT="${HOME}/openflex_all"
 HOME_WORKSPACE_DIR="${HOME_OPENFLEX_ROOT}/openflex_ws"
 if [[ -n "${OPENFLEX_WORKSPACE:-}" ]]; then
   WORKSPACE_DIR="$(cd "${OPENFLEX_WORKSPACE}" && pwd)"
-elif [[ -d "${HOME_WORKSPACE_DIR}/src" ]]; then
-  WORKSPACE_DIR="${HOME_WORKSPACE_DIR}"
 elif [[ -d "${SCRIPT_DIR}/src" ]]; then
   WORKSPACE_DIR="${SCRIPT_DIR}"
 elif [[ "$(basename "$(dirname "${SCRIPT_DIR}")")" == "src" ]]; then
   WORKSPACE_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 elif [[ -d "${SCRIPT_DIR}/../src" ]]; then
   WORKSPACE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+elif [[ -d "${HOME_WORKSPACE_DIR}/src" ]]; then
+  WORKSPACE_DIR="${HOME_WORKSPACE_DIR}"
 else
   WORKSPACE_DIR="${SCRIPT_DIR}"
 fi
@@ -61,11 +61,11 @@ Options:
   --openflex         Run initial OpenFlex installation and build.
   --desktop          Create the OpenFlex desktop GUI launcher only.
   --vr               Install OpenFlex VR Android software only.
-  --camera           Configure OpenFlex camera serial numbers only.
-  --lidar            Configure OpenFlex MID360 network settings only.
+  --camera           Configure camera serial numbers, write them into packages, rebuild.
+  --lidar            Configure MID360 network settings, write them into packages, rebuild.
   --env              Install OpenFlex runtime/build environment only.
   --environment      Install OpenFlex runtime/build environment only.
-  --compile          Build packages; automatically detect the host platform.
+  --compile          Build all discovered ROS packages; detect the host platform.
   --kcan             Install KCAN Linux driver only.
   --sync-source      Check per-component metadata and download/update sources only.
   --dry-run          Print install/build steps without executing them.
@@ -85,9 +85,13 @@ The script installs only packages from the matching directory:
   ../openflex_drivers/22.04-amd64-humble/
   ../openflex_drivers/24.04-arm64-Jazzy-Jetson/
 
-Then it builds selected packages one step at a time with colcon. Dependencies
-that must be available before later packages are built first, and each step
-sources install/setup.bash before continuing.
+Builds discover ROS packages under the current workspace's src directory and
+compile them together with colcon in dependency order. Missing optional modules
+and packages marked COLCON_IGNORE are omitted automatically.
+Camera/lidar configuration saves ~/.openflex YAMLs (read directly by
+navigation), overwrites the SN/IP values in each other package's own parameter
+files under src/, then rebuilds the whole workspace so install/ holds the new
+values. Restart the relevant launch after the build.
 
 VR software install:
   Installs adb, then installs the selected Pico or Quest APK from:
@@ -373,6 +377,7 @@ hardware_sensor_layer|openflex_ws/src/openflex_chassis/hardware_sensor_layer
 mapping_localization_layer|openflex_ws/src/openflex_chassis/mapping_localization_layer
 motion_control_layer|openflex_ws/src/openflex_chassis/motion_control_layer
 navigation_layer|openflex_ws/src/openflex_chassis/navigation_layer
+openflex_rtabmap|openflex_ws/src/openflex_chassis/openflex_rtabmap
 system_bringup_layer|openflex_ws/src/openflex_chassis/system_bringup_layer
 tools_common_layer|openflex_ws/src/openflex_chassis/tools_common_layer
 openarmx_head_bringup|openflex_ws/src/openflex_head/openarmx_head_bringup
@@ -534,6 +539,41 @@ ensure_bootstrap_layout() {
     "${WORKSPACE_DIR}/src/openflex_chassis"
 }
 
+install_component_directory() {
+  local repo_name="$1"
+  local extracted_dir="$2"
+  local target_path="$3"
+  local backup_root="${OPENFLEX_ROOT}/source_backups/${repo_name}"
+  local backup_dir="" backup_path=""
+
+  mkdir -p "$(dirname "${target_path}")" || return 1
+  if [[ -e "${target_path}" || -L "${target_path}" ]]; then
+    mkdir -p "${backup_root}" || return 1
+    backup_dir="$(mktemp -d "${backup_root}/$(date +%Y%m%d-%H%M%S).XXXXXX")" || return 1
+    backup_path="${backup_dir}/${repo_name}"
+    if ! mv -T -- "${target_path}" "${backup_path}"; then
+      rmdir -- "${backup_dir}" || true
+      return 1
+    fi
+    echo "  backed up previous component to ${backup_path}"
+  fi
+
+  if mv -T -- "${extracted_dir}" "${target_path}"; then
+    return 0
+  fi
+
+  echo "ERROR: failed to install ${repo_name} at ${target_path}" >&2
+  if [[ -n "${backup_path}" ]]; then
+    if [[ ! -e "${target_path}" && ! -L "${target_path}" ]] && mv -T -- "${backup_path}" "${target_path}"; then
+      rmdir -- "${backup_dir}" || true
+      echo "  restored previous component to ${target_path}"
+    else
+      echo "  previous component is available at ${backup_path}" >&2
+    fi
+  fi
+  return 1
+}
+
 sync_component() {
   local repo_name="$1"
   local relative_path="$2"
@@ -547,7 +587,7 @@ sync_component() {
   local update_policy="check_and_update"
   local local_revision="0"
   local remote_revision="0"
-  local temp_dir archive_file extracted_dir backup_path
+  local temp_dir archive_file extracted_dir
 
   echo
   echo "Checking component: ${repo_name}"
@@ -597,13 +637,7 @@ sync_component() {
       return 1
     fi
 
-    mkdir -p "$(dirname "${target_path}")"
-    if [[ -e "${target_path}" ]]; then
-      backup_path="${target_path}.backup.$(date +%Y%m%d-%H%M%S)"
-      mv "${target_path}" "${backup_path}"
-      echo "  backed up previous VLA path to ${backup_path}"
-    fi
-    mv "${extracted_dir}" "${target_path}"
+    install_component_directory "${repo_name}" "${extracted_dir}" "${target_path}" || return 1
     echo "  installed ${repo_name} from branch ${OPENFLEX_GIT_BRANCH}."
     return 0
   fi
@@ -636,13 +670,7 @@ sync_component() {
       return 1
     fi
 
-    mkdir -p "$(dirname "${target_path}")"
-    if [[ -e "${target_path}" ]]; then
-      backup_path="${target_path}.backup.$(date +%Y%m%d-%H%M%S)"
-      mv "${target_path}" "${backup_path}"
-      echo "  backed up previous incomplete component to ${backup_path}"
-    fi
-    mv "${extracted_dir}" "${target_path}"
+    install_component_directory "${repo_name}" "${extracted_dir}" "${target_path}" || return 1
     echo "  installed ${repo_name} from branch ${OPENFLEX_GIT_BRANCH}."
     return 0
   fi
@@ -722,13 +750,7 @@ sync_component() {
     return 1
   fi
 
-  mkdir -p "$(dirname "${target_path}")"
-  if [[ -e "${target_path}" ]]; then
-    backup_path="${target_path}.backup.$(date +%Y%m%d-%H%M%S)"
-    mv "${target_path}" "${backup_path}"
-    echo "  backed up previous component to ${backup_path}"
-  fi
-  mv "${extracted_dir}" "${target_path}"
+  install_component_directory "${repo_name}" "${extracted_dir}" "${target_path}" || return 1
   echo "  installed ${repo_name} revision ${remote_revision}."
 }
 
@@ -841,513 +863,73 @@ cameras:
 EOF
 }
 
-sync_camera_serials() {
-  local right_wrist_serial="$1"
-  local left_wrist_serial="$2"
-  local head_serial="$3"
-  local base_serial="$4"
-  shift 4
-  local camera_configs=("$@")
-  local config_path
-
-  for config_path in "${camera_configs[@]}"; do
-    require_file "${config_path}"
-  done
-
-  if [[ "${DRY_RUN}" -eq 1 ]]; then
-    for config_path in "${camera_configs[@]}"; do
-      echo "+ update selected camera serial_no values in ${config_path}"
-    done
-    return
-  fi
-
-  python3 - \
-    "${right_wrist_serial}" \
-    "${left_wrist_serial}" \
-    "${head_serial}" \
-    "${base_serial}" \
-    "${camera_configs[@]}" <<'PYTHON_EOF'
-import re
-import sys
-from pathlib import Path
-
-
-serials = dict(zip(
-    ("right_wrist", "left_wrist", "head", "base"),
-    sys.argv[1:5],
-))
-paths = [Path(raw_path) for raw_path in sys.argv[5:]]
-invalid_serials = [
-    camera_key
-    for camera_key, serial in serials.items()
-    if serial and re.fullmatch(r"[A-Za-z0-9_-]+", serial) is None
-]
-if invalid_serials:
-    raise SystemExit(
-        "ERROR: invalid camera serial for: " + ", ".join(invalid_serials)
-    )
-
-
-def indent_width(line: str) -> int:
-    return len(line) - len(line.lstrip())
-
-
-def update_config(path: Path) -> str:
-    original = path.read_text(encoding="utf-8")
-    lines = original.splitlines(keepends=True)
-    cameras_index = None
-    cameras_indent = None
-
-    for index, line in enumerate(lines):
-        content = line.rstrip("\r\n")
-        match = re.fullmatch(r"(\s*)cameras:\s*(?:#.*)?", content)
-        if match:
-            cameras_index = index
-            cameras_indent = len(match.group(1))
-            break
-    if cameras_index is None or cameras_indent is None:
-        raise ValueError(f"missing cameras mapping: {path}")
-
-    replacements: dict[int, str] = {}
-    for camera_key, serial in serials.items():
-        key_index = None
-        key_indent = None
-        key_pattern = re.compile(rf"(\s*){re.escape(camera_key)}:\s*(?:#.*)?")
-        for index in range(cameras_index + 1, len(lines)):
-            content = lines[index].rstrip("\r\n")
-            stripped = content.strip()
-            if stripped and not stripped.startswith("#") and indent_width(content) <= cameras_indent:
-                break
-            match = key_pattern.fullmatch(content)
-            if match and len(match.group(1)) > cameras_indent:
-                key_index = index
-                key_indent = len(match.group(1))
-                break
-        if key_index is None or key_indent is None:
-            raise ValueError(f"missing cameras.{camera_key}: {path}")
-
-        serial_index = None
-        serial_match = None
-        for index in range(key_index + 1, len(lines)):
-            content = lines[index].rstrip("\r\n")
-            stripped = content.strip()
-            if stripped and not stripped.startswith("#") and indent_width(content) <= key_indent:
-                break
-            match = re.fullmatch(
-                r'(\s*serial_no:\s*)"[^"]*"(\s*(?:#.*)?)',
-                content,
-            )
-            if match and indent_width(content) > key_indent:
-                serial_index = index
-                serial_match = match
-                break
-        if serial_index is None or serial_match is None:
-            raise ValueError(f"missing quoted cameras.{camera_key}.serial_no: {path}")
-
-        if serial:
-            newline = lines[serial_index][len(lines[serial_index].rstrip("\r\n")):]
-            replacements[serial_index] = (
-                f'{serial_match.group(1)}"{serial}"{serial_match.group(2)}{newline}'
-            )
-
-    for index, replacement in replacements.items():
-        lines[index] = replacement
-    return "".join(lines)
-
-
-try:
-    updated_configs = [(path, update_config(path)) for path in paths]
-except (OSError, ValueError) as exc:
-    raise SystemExit(f"ERROR: invalid camera config: {exc}") from exc
-
-for path, updated_text in updated_configs:
-    path.write_text(updated_text, encoding="utf-8")
-PYTHON_EOF
-}
-
 configure_cameras() {
   require_not_root
-  local user_config_dir="${HOME}/.openflex"
-  local user_camera_config="${user_config_dir}/cameras_config.yaml"
-  local package_camera_config_dir="${WORKSPACE_DIR}/src/openflex_vla/config/cameras"
-  local package_camera_config="${package_camera_config_dir}/cameras_config.yaml"
-  local package_camera_config_30fps="${package_camera_config_dir}/cameras_config_30fps.yaml"
-  local camera_configs=("${user_camera_config}")
-
-  # 确保配置文件存在
-  if [[ ! -f "${user_camera_config}" ]]; then
-    echo "相机配置文件不存在，正在创建..."
-    ensure_user_camera_config
+  ensure_user_camera_config
+  local user_camera_config="${HOME}/.openflex/cameras_config.yaml"
+  local helper="${SCRIPT_DIR}/deploy_sensor_config.py"
+  if [[ ! -f "${user_camera_config}" && "${DRY_RUN}" -eq 1 ]]; then
+    echo "Dry run: camera config was not created, skipping interactive updates."
+    return
   fi
-
-  if [[ ! -f "${user_camera_config}" ]]; then
-    if [[ "${DRY_RUN}" -eq 1 ]]; then
-      echo "Dry run: camera config was not created, skipping interactive updates."
-      return 0
-    fi
-    echo "ERROR: failed to create camera config: ${user_camera_config}" >&2
-    exit 1
-  fi
-
-  # 工作区配置是可选同步目标：文件存在就同步，不存在则跳过。
-  # 用户配置始终保留在同步列表中，确保部署中心至少能更新 ~/.openflex 配置。
-  for optional_config in "${package_camera_config}" "${package_camera_config_30fps}"; do
-    if [[ -f "${optional_config}" ]]; then
-      camera_configs+=("${optional_config}")
-    else
-      echo "跳过不存在的相机配置文件: ${optional_config}"
-    fi
-  done
-
-  echo ""
-  echo "═══════════════════════════════════════════════════════"
-  echo "           OpenFlex 相机配置工具"
-  echo "═══════════════════════════════════════════════════════"
-  echo ""
-  echo "配置文件位置: ${user_camera_config}"
-  echo ""
-  echo "提示："
-  echo "  - 直接按 Enter 或输入空格后按 Enter 跳过该相机配置"
-  echo "  - 输入序列号后按 Enter 确认"
-  echo "  - 使用 'rs-enumerate-devices -s' 命令查看连接的相机"
-  echo ""
-  echo "───────────────────────────────────────────────────────"
-
-  # 读取当前配置
-  local right_wrist_sn=""
-  local left_wrist_sn=""
-  local head_sn=""
-  local base_sn=""
-
-  if command -v yq &>/dev/null; then
-    right_wrist_sn=$(yq e '.cameras.right_wrist.serial_no' "${user_camera_config}" 2>/dev/null | tr -d '"')
-    left_wrist_sn=$(yq e '.cameras.left_wrist.serial_no' "${user_camera_config}" 2>/dev/null | tr -d '"')
-    head_sn=$(yq e '.cameras.head.serial_no' "${user_camera_config}" 2>/dev/null | tr -d '"')
-    base_sn=$(yq e '.cameras.base.serial_no' "${user_camera_config}" 2>/dev/null | tr -d '"')
-  else
-    right_wrist_sn=$(grep -A2 "right_wrist:" "${user_camera_config}" | grep "serial_no:" | sed 's/.*"\(.*\)".*/\1/' || echo "")
-    left_wrist_sn=$(grep -A2 "left_wrist:" "${user_camera_config}" | grep "serial_no:" | sed 's/.*"\(.*\)".*/\1/' || echo "")
-    head_sn=$(grep -A2 "head:" "${user_camera_config}" | grep "serial_no:" | sed 's/.*"\(.*\)".*/\1/' || echo "")
-    base_sn=$(grep -A2 "base:" "${user_camera_config}" | grep "serial_no:" | sed 's/.*"\(.*\)".*/\1/' || echo "")
-  fi
-
-  # 交互式输入
-  local new_right_wrist=""
-  local new_left_wrist=""
-  local new_head=""
-  local new_base=""
-
-  echo ""
-  read -r -p "右腕相机 ID [当前: ${right_wrist_sn}]: " new_right_wrist
-  read -r -p "左腕相机 ID [当前: ${left_wrist_sn}]: " new_left_wrist
-  read -r -p "头部相机 ID [当前: ${head_sn}]: " new_head
-  read -r -p "底盘相机 ID [当前: ${base_sn}]: " new_base
-
-  new_right_wrist="$(trim_whitespace "${new_right_wrist}")"
-  new_left_wrist="$(trim_whitespace "${new_left_wrist}")"
-  new_head="$(trim_whitespace "${new_head}")"
-  new_base="$(trim_whitespace "${new_base}")"
-
-  # 同步存在的配置文件；空输入保持对应相机原值不变。
-  local updated=0
-  if [[ -n "${new_right_wrist}" || -n "${new_left_wrist}" || -n "${new_head}" || -n "${new_base}" ]]; then
-    sync_camera_serials \
-      "${new_right_wrist}" \
-      "${new_left_wrist}" \
-      "${new_head}" \
-      "${new_base}" \
-      "${camera_configs[@]}"
-    updated=1
-  fi
-
-  echo ""
-  echo "───────────────────────────────────────────────────────"
-  if [[ "${updated}" -eq 1 ]]; then
-    echo "✓ 相机配置已更新"
-    echo ""
-    echo "更新后的配置："
-    echo ""
-    grep -A2 "right_wrist:\|left_wrist:\|head:\|base:" "${user_camera_config}" | grep -E "(right_wrist|left_wrist|head|base|serial_no)"
-    echo ""
-    echo "已同步配置文件："
-    printf '  %s\n' "${camera_configs[@]}"
-  else
-    echo "未做任何修改"
-  fi
-  echo ""
-  echo "配置文件位置: ${user_camera_config}"
-  echo "═══════════════════════════════════════════════════════"
-  echo ""
+  python3 "${helper}" camera --show
+  echo "输入四路相机 SN；直接回车保持当前值。保存到 .openflex 后覆写各功能包参数，并全量编译。"
+  local right_wrist="" left_wrist="" head="" base=""
+  read -r -p "右腕相机 SN: " right_wrist
+  read -r -p "左腕相机 SN: " left_wrist
+  read -r -p "头部相机 SN: " head
+  read -r -p "底盘相机 SN: " base
+  local options=()
+  if [[ "${DRY_RUN}" -eq 1 ]]; then options+=(--dry-run); fi
+  python3 "${helper}" camera "${options[@]}" --workspace-src "${WORKSPACE_DIR}/src" --serials \
+    "${right_wrist}" "${left_wrist}" "${head}" "${base}"
 }
 
 ensure_user_lidar_config() {
   local user_config_dir="${HOME}/.openflex"
   local user_lidar_config="${user_config_dir}/lidar_config.yaml"
-  local default_lidar_config=""
-  local mid360_json="${WORKSPACE_DIR}/src/openflex_chassis/hardware_sensor_layer/livox_ros_driver2/config/MID360_config.json"
-  default_lidar_config="$(first_existing_file || true)"
-
   if [[ -f "${user_lidar_config}" ]]; then
-    echo "Using existing OpenFlex lidar config:"
-    echo "  ${user_lidar_config}"
+    echo "Using existing OpenFlex lidar config: ${user_lidar_config}"
     return
   fi
-
-  echo "Creating OpenFlex user lidar config:"
-  echo "  ${user_lidar_config}"
   if [[ "${DRY_RUN}" -eq 1 ]]; then
-    echo "+ mkdir -p ${user_config_dir}"
-    if [[ -f "${default_lidar_config}" ]]; then
-      echo "+ cp ${default_lidar_config} ${user_lidar_config}"
-    else
-      echo "+ generate ${user_lidar_config} from ${mid360_json}"
-    fi
+    echo "+ create ${user_lidar_config} with empty deployment fields"
     return
   fi
-
   mkdir -p "${user_config_dir}"
-  if [[ -f "${default_lidar_config}" ]]; then
-    cp "${default_lidar_config}" "${user_lidar_config}"
-    return
-  fi
-
-  require_file "${mid360_json}"
-  python3 - "${mid360_json}" "${user_lidar_config}" <<'PYTHON_EOF'
-import json
-import sys
-from pathlib import Path
-
-mid360_json = Path(sys.argv[1])
-user_lidar_config = Path(sys.argv[2])
-
-with mid360_json.open("r", encoding="utf-8") as f:
-    config = json.load(f)
-
-mid360_section = config.get("Mid360s") or config.get("MID360") or {}
-host_info = mid360_section.get("host_net_info", {})
-host_ip = (
-    host_info.get("point_data_ip")
-    or host_info.get("cmd_data_ip")
-    or host_info.get("imu_data_ip")
-    or "192.168.1.50"
-)
-lidar_configs = config.get("lidar_configs", [])
-lidar_ip = "192.168.1.173"
-if lidar_configs and isinstance(lidar_configs[0], dict):
-    lidar_ip = lidar_configs[0].get("ip") or lidar_ip
-
-user_lidar_config.write_text(
-    "lidar_config_name: openflex_default_lidar\n"
-    "version: 1\n"
-    "\n"
-    "host_network:\n"
-    f"  ip: \"{host_ip}\"\n"
-    "\n"
-    "lidars:\n"
-    "  mid360:\n"
-    f"    device_ip: \"{lidar_ip}\"\n",
-    encoding="utf-8",
-)
-PYTHON_EOF
+  cat > "${user_lidar_config}" <<'EOF'
+lidar_config_name: openflex_default_lidar
+version: 1
+host_network:
+  ip: ""
+lidars:
+  mid360:
+    device_ip: ""
+    serial_no: ""
+EOF
 }
 
 configure_lidar() {
   require_not_root
-  local user_config_dir="${HOME}/.openflex"
-  local user_lidar_config="${user_config_dir}/lidar_config.yaml"
-  local mid360_json="${WORKSPACE_DIR}/src/openflex_chassis/hardware_sensor_layer/livox_ros_driver2/config/MID360_config.json"
-
-  # 确保配置文件存在
-  if [[ ! -f "${user_lidar_config}" ]]; then
-    echo "雷达配置文件不存在，正在创建..."
-    ensure_user_lidar_config
+  ensure_user_lidar_config
+  local user_lidar_config="${HOME}/.openflex/lidar_config.yaml"
+  local helper="${SCRIPT_DIR}/deploy_sensor_config.py"
+  if [[ ! -f "${user_lidar_config}" && "${DRY_RUN}" -eq 1 ]]; then
+    echo "Dry run: lidar config was not created, skipping interactive updates."
+    return
   fi
-
-  if [[ ! -f "${user_lidar_config}" ]]; then
-    if [[ "${DRY_RUN}" -eq 1 ]]; then
-      echo "Dry run: lidar config was not created, skipping interactive updates."
-      return 0
-    fi
-    echo "ERROR: failed to create lidar config: ${user_lidar_config}" >&2
-    exit 1
-  fi
-
-  echo ""
-  echo "═══════════════════════════════════════════════════════"
-  echo "           OpenFlex 雷达网络配置向导"
-  echo "═══════════════════════════════════════════════════════"
-  echo ""
-  echo "【步骤 1：配置电脑网口 IP】"
-  echo ""
-  echo "  请在系统设置中找到连接雷达的网口，配置 IP 为："
-  echo "  格式：192.168.1.XX（XX 为任意两位数字，建议 50）"
-  echo ""
-  echo "  操作步骤："
-  echo "    1. 打开 [设置] → [网络]"
-  echo "    2. 选择连接雷达的网口（如 eno1 或 eth0）"
-  echo "    3. 点击设置图标 → [IPv4] → 方式改为 [手动]"
-  echo "    4. 地址：192.168.1.XX"
-  echo "    5. 子网掩码：255.255.255.0"
-  echo "    6. 点击 [应用] 并重新连接"
-  echo ""
-  read -r -p "  完成网口配置后，按 Enter 继续..."
-
-  echo ""
-  echo "───────────────────────────────────────────────────────"
-
-  # 读取当前配置
-  local host_ip=""
-  local lidar_ip=""
-
-  if command -v yq &>/dev/null; then
-    host_ip=$(yq e '.host_network.ip' "${user_lidar_config}" 2>/dev/null | tr -d '"')
-    lidar_ip=$(yq e '.lidars.mid360.device_ip' "${user_lidar_config}" 2>/dev/null | tr -d '"')
-  else
-    host_ip=$(grep -A1 "host_network:" "${user_lidar_config}" | grep "ip:" | sed 's/.*"\(.*\)".*/\1/' || echo "192.168.1.50")
-    lidar_ip=$(grep -A3 "mid360:" "${user_lidar_config}" | grep "device_ip:" | sed 's/.*"\(.*\)".*/\1/' || echo "192.168.1.173")
-  fi
-
-  # 提取主机末段和雷达 SN 后两位。MID360 设备 IP 规则是
-  # 192.168.1.1XX，其中 XX 来自雷达 SN 最后两位。
-  local host_last=$(echo "${host_ip}" | awk -F. '{print $4}')
-  local lidar_last=$(echo "${lidar_ip}" | awk -F. '{print $4}')
-  local lidar_sn_suffix="${lidar_last}"
-  if [[ "${lidar_last}" =~ ^1([0-9]{2})$ ]]; then
-    lidar_sn_suffix="${BASH_REMATCH[1]}"
-  fi
-
-  echo ""
-  echo "【配置主机网口 IP 最后两位】"
-  echo ""
-  echo "  当前完整 IP：192.168.1.${host_last}"
-  echo ""
-  read -r -p "  请输入主机网口 IP 最后两位数字 [直接回车保持 ${host_last}]: " new_host_last
-
-  echo ""
-  echo "───────────────────────────────────────────────────────"
-  echo ""
-  echo "【步骤 2：配置雷达设备 IP】"
-  echo ""
-  echo "  雷达 IP 格式：192.168.1.1XX（最后两位）"
-  echo "  提示：请找到雷达机身标签上的序列号（SN）最后两位"
-  echo "  示例：SN 末尾为 73 → IP 为 192.168.1.173"
-  echo ""
-  echo "  当前完整 IP：${lidar_ip}"
-  echo ""
-  read -r -p "  请输入雷达 SN 号最后两位数字 [直接回车保持 ${lidar_sn_suffix}]: " new_lidar_last
-
-  # 构建完整IP并更新
-  local updated=0
-
-  if [[ -n "${new_host_last}" ]]; then
-    if [[ "${new_host_last}" =~ ^[0-9]+$ ]]; then
-      local new_host_ip="192.168.1.${new_host_last}"
-      if [[ "${DRY_RUN}" -eq 1 ]]; then
-        echo "+ update host IP in ${user_lidar_config}: ${new_host_ip}"
-      else
-        sed -i "/host_network:/,/ip:/ s|ip: \".*\"|ip: \"${new_host_ip}\"|" "${user_lidar_config}"
-      fi
-      echo ""
-      echo "  ✓ 已更新主机 IP：192.168.1.${new_host_last}"
-      host_ip="${new_host_ip}"
-      updated=1
-    else
-      echo ""
-      echo "  ✗ 输入无效（需要数字），保持原值"
-    fi
-  fi
-
-  if [[ -n "${new_lidar_last}" ]]; then
-    if [[ "${new_lidar_last}" =~ ^[0-9]{1,2}$ ]]; then
-      local new_lidar_suffix
-      printf -v new_lidar_suffix "%02d" "${new_lidar_last}"
-      local new_lidar_ip="192.168.1.1${new_lidar_suffix}"
-      if [[ "${DRY_RUN}" -eq 1 ]]; then
-        echo "+ update lidar IP in ${user_lidar_config}: ${new_lidar_ip}"
-      else
-        sed -i "/mid360:/,/device_ip:/ s|device_ip: \".*\"|device_ip: \"${new_lidar_ip}\"|" "${user_lidar_config}"
-      fi
-      echo "  ✓ 已更新雷达 IP：${new_lidar_ip}"
-      lidar_ip="${new_lidar_ip}"
-      updated=1
-    else
-      echo "  ✗ 输入无效（需要 SN 最后两位数字），保持原值"
-    fi
-  fi
-
-  echo ""
-  echo "═══════════════════════════════════════════════════════"
-
-  if [[ "${updated}" -eq 1 ]]; then
-    echo "✓ 雷达配置已更新"
-
-    # 同步更新 MID360_config.json
-    if [[ -f "${mid360_json}" ]]; then
-      echo ""
-      echo "正在同步更新驱动配置文件..."
-
-      if [[ "${DRY_RUN}" -eq 1 ]]; then
-        echo "+ update ${mid360_json}: host_ip=${host_ip}, lidar_ip=${lidar_ip}"
-      else
-      python3 << PYTHON_EOF
-import json
-import sys
-
-json_file = "${mid360_json}"
-host_ip = "${host_ip}"
-lidar_ip = "${lidar_ip}"
-
-try:
-    with open(json_file, 'r') as f:
-        config = json.load(f)
-
-    # 更新主机IP（4个地方），兼容旧配置中的 Mid360s 和当前配置中的 MID360。
-    mid360_section = config.get('Mid360s') or config.get('MID360')
-    if isinstance(mid360_section, dict) and 'host_net_info' in mid360_section:
-        mid360_section['host_net_info']['cmd_data_ip'] = host_ip
-        mid360_section['host_net_info']['point_data_ip'] = host_ip
-        mid360_section['host_net_info']['imu_data_ip'] = host_ip
-        mid360_section['host_net_info']['push_msg_ip'] = host_ip
-
-    # 更新雷达IP
-    if 'lidar_configs' in config and len(config['lidar_configs']) > 0:
-        config['lidar_configs'][0]['ip'] = lidar_ip
-
-    with open(json_file, 'w') as f:
-        json.dump(config, f, indent=2)
-
-    print("  ✓ MID360_config.json 已同步更新")
-except Exception as e:
-    print(f"  ✗ 更新失败: {e}", file=sys.stderr)
-    sys.exit(1)
-PYTHON_EOF
-      fi
-
-      if [[ $? -eq 0 ]]; then
-        echo ""
-        echo "【配置完成】"
-        echo "  • 主机网口 IP：${host_ip}"
-        echo "  • 雷达设备 IP：${lidar_ip}"
-        echo ""
-        echo "【验证连接】"
-        echo "  测试命令：ping ${lidar_ip}"
-        echo ""
-        echo "【启动雷达】"
-        echo "  启动命令：ros2 launch livox_ros_driver2 msg_MID360.launch.py"
-      fi
-    else
-      echo "  ⚠ 警告：驱动配置文件未找到"
-    fi
-  else
-    echo "未做任何修改"
-  fi
-  
-  echo ""
-  echo "配置文件位置:"
-  echo "  用户配置: ${user_lidar_config}"
-  echo "  驱动配置: ${mid360_json}"
-  echo "═══════════════════════════════════════════════════════"
-  echo ""
+  echo "请先在系统网络设置中配置连接雷达的网口（192.168.1.XX/24）。"
+  read -r -p "完成网口配置后，按 Enter 继续..."
+  python3 "${helper}" lidar --show
+  echo "直接回车保持当前值。雷达 IP 按 SN 末两位生成：末尾 73 → 192.168.1.173。"
+  echo "输入完整 SN 可同时保存设备身份；仅输入末两位不会生成完整 SN。"
+  local host_last="" lidar_sn=""
+  read -r -p "主机 IP 尾段（1–254）: " host_last
+  read -r -p "雷达完整 SN 或末两位: " lidar_sn
+  local options=()
+  if [[ "${DRY_RUN}" -eq 1 ]]; then options+=(--dry-run); fi
+  python3 "${helper}" lidar "${options[@]}" --workspace-src "${WORKSPACE_DIR}/src" \
+    --host-last "${host_last}" --lidar-sn "${lidar_sn}"
 }
 
 
@@ -1520,6 +1102,10 @@ install_system_build_dependencies() {
     ros-humble-nav2-lifecycle-manager
     ros-humble-nav2-map-server
     ros-humble-nav2-rviz-plugins
+    ros-humble-navigation2
+    ros-humble-rtabmap-ros
+    ros-humble-imu-filter-madgwick
+    libxtensor-dev
     ros-humble-robot-localization
     ros-humble-ublox-gps
     ros-humble-message-filters
@@ -2015,25 +1601,45 @@ install_kcan_driver() {
 
 check_installed_driver_paths() {
   local ros_prefix="/opt/ros/${ROS_DISTRO}"
+  local need_acados=0 need_livox=0 need_openarmx_can=0 need_openflex_can=0
+  local package_name config_path
+  for package_name in "$@"; do
+    case "${package_name}" in
+      nmpc_controller) need_acados=1 ;;
+      livox_ros_driver2) need_livox=1 ;;
+      openarmx_hardware|openarmx_head_hardware|openarmx_hand_hardware) need_openarmx_can=1 ;;
+      swerve_hardware|lift_slide_driver) need_openflex_can=1 ;;
+    esac
+  done
   echo "Checking installed driver dependency paths..."
 
   if [[ "${DRY_RUN}" -eq 1 ]]; then
-    echo "+ check /opt/openflex/acados/include and /opt/openflex/acados/lib/libacados.so"
-    echo "+ check /usr/local/include/livox_lidar_api.h and /usr/local/lib/liblivox_lidar_sdk_shared.so"
-    echo "+ check openarmx_can CMake config under ${ros_prefix}, /usr/share or /usr/lib"
-    echo "+ check openflex_can CMake config under ${ros_prefix}, /usr/share or /usr/lib"
+    if [[ "${need_acados}" -eq 1 ]]; then
+      echo "+ check /opt/openflex/acados/include and /opt/openflex/acados/lib/libacados.so"
+    fi
+    if [[ "${need_livox}" -eq 1 ]]; then
+      echo "+ check /usr/local/include/livox_lidar_api.h and /usr/local/lib/liblivox_lidar_sdk_shared.so"
+    fi
+    if [[ "${need_openarmx_can}" -eq 1 ]]; then
+      echo "+ check openarmx_can CMake config under ${ros_prefix}, /usr/share or /usr/lib"
+    fi
+    if [[ "${need_openflex_can}" -eq 1 ]]; then
+      echo "+ check openflex_can CMake config under ${ros_prefix}, /usr/share or /usr/lib"
+    fi
     return
   fi
 
-  if [[ ! -d /opt/openflex/acados/include || ! -f /opt/openflex/acados/lib/libacados.so ]]; then
+  if [[ "${need_acados}" -eq 1 ]] && [[ ! -d /opt/openflex/acados/include || ! -f /opt/openflex/acados/lib/libacados.so ]]; then
     echo "ERROR: acados not found. Expected /opt/openflex/acados from openflex-acados_*.deb." >&2
     exit 1
   fi
 
-  require_file /usr/local/include/livox_lidar_api.h
-  require_file /usr/local/lib/liblivox_lidar_sdk_shared.so
+  if [[ "${need_livox}" -eq 1 ]]; then
+    require_file /usr/local/include/livox_lidar_api.h
+    require_file /usr/local/lib/liblivox_lidar_sdk_shared.so
+  fi
 
-  local openarmx_can_ok=0
+  local openarmx_can_ok=$((1 - need_openarmx_can))
   for config_path in \
     "${ros_prefix}/share/openarmx_can/cmake/openarmx_canConfig.cmake" \
     "${ros_prefix}/lib/cmake/openarmx_can/openarmx_canConfig.cmake" \
@@ -2051,7 +1657,7 @@ check_installed_driver_paths() {
     exit 1
   fi
 
-  local openflex_can_ok=0
+  local openflex_can_ok=$((1 - need_openflex_can))
   for config_path in \
     "${ros_prefix}/share/openflex_can/cmake/openflex_canConfig.cmake" \
     "${ros_prefix}/lib/cmake/openflex_can/openflex_canConfig.cmake" \
@@ -2112,33 +1718,28 @@ create_desktop_launcher() {
   chmod +x "${desktop_path}"
 }
 
-package_exists() {
-  local package_name="$1"
-  colcon list --base-paths src --names-only | grep -Fxq "${package_name}"
-}
-
-build_packages() {
-  local label="$1"
-  shift
-  local packages=()
-  local package_name
-
-  for package_name in "$@"; do
-    if package_exists "${package_name}"; then
-      packages+=("${package_name}")
-    else
-      echo "WARN: package not found, skipping: ${package_name}" >&2
-    fi
-  done
-
-  if [[ "${#packages[@]}" -eq 0 ]]; then
-    echo "Skipping empty build step: ${label}"
+build_openflex_workspace() {
+  local package_list
+  if ! package_list="$(colcon list --base-paths src --topological-order --names-only)"; then
+    echo "ERROR: package discovery failed; workspace build was not started." >&2
+    return 1
+  fi
+  if [[ -z "${package_list}" ]]; then
+    echo "No ROS packages found under ${WORKSPACE_DIR}/src; nothing to build."
     return
   fi
+  local packages=()
+  mapfile -t packages <<< "${package_list}"
 
   echo
-  echo "==> ${label}: ${packages[*]}"
+  echo "Workspace: ${WORKSPACE_DIR}"
+  echo "Discovered ${#packages[@]} ROS packages (dependency order):"
+  printf '  %s\n' "${packages[@]}"
+  echo "Absent modules and packages marked COLCON_IGNORE are omitted."
+  check_installed_driver_paths "${packages[@]}"
+
   run colcon build \
+    --base-paths src \
     --packages-select "${packages[@]}" \
     --parallel-workers "${PARALLEL_WORKERS}" \
     --cmake-args -DCMAKE_BUILD_TYPE="${BUILD_TYPE}"
@@ -2146,132 +1747,6 @@ build_packages() {
   if [[ "${DRY_RUN}" -eq 0 ]]; then
     source_if_exists "${WORKSPACE_DIR}/install/setup.bash"
   fi
-}
-
-build_one_by_one() {
-  local label="$1"
-  shift
-  local package_name
-
-  for package_name in "$@"; do
-    build_packages "${label}: ${package_name}" "${package_name}"
-  done
-}
-
-build_optional_one_by_one() {
-  local label="$1"
-  shift
-  local package_name
-  local built_any=0
-
-  for package_name in "$@"; do
-    if package_exists "${package_name}"; then
-      built_any=1
-      build_packages "${label}: ${package_name}" "${package_name}"
-    fi
-  done
-
-  if [[ "${built_any}" -eq 0 ]]; then
-    echo "Skipping optional build step: ${label}"
-  fi
-}
-
-build_openflex_workspace() {
-  # These packages are independent workspace foundations and can be built
-  # separately. They are intentionally built first, one by one.
-  build_one_by_one "single base package" \
-    lift_slide_msgs \
-    lift_slide_description \
-    interface \
-    swerve_description \
-    openarmx_description \
-    openarmx_head_description \
-    openflex_vr_bridge \
-    pcd2pgm \
-    pointcloud_to_laserscan
-
-  # Driver packages need the debs installed before this stage.
-  build_one_by_one "single external-driver package" \
-    openarmx_hardware \
-    openarmx_head_hardware \
-    livox_ros_driver2 \
-    nmpc_controller
-
-  # Runtime groups are compiled together because they are normally changed and
-  # deployed as one subsystem. Colcon still resolves their internal order.
-  build_packages "lift runtime group" \
-    lift_slide_driver \
-    lift_slide_panel \
-    lift_slide_bringup
-
-  build_packages "swerve runtime group" \
-    swerve_hardware \
-    swerve_controller \
-    swerve_bringup
-
-  build_packages "swerve tool panels group" \
-    swerve_base_panel
-
-  build_packages "openarmx runtime group" \
-    openarmx_bringup \
-    openarmx \
-    openarmx_gravity_comp \
-    openarmx_bimanual_moveit_config
-
-  build_packages "openarmx dexterous hand runtime group" \
-    hands_description \
-    hands_hardware \
-    hands_bringup \
-    openarmx_hand_hardware \
-    openarmx_hand_description \
-    openarmx_hand_bringup \
-    openarmx_hands_hig \
-    openarmx_hands_bridge \
-    openarmx_hand_gui
-
-  build_packages "openarmx tool panels group" \
-    openarmx_joint_slider_panel \
-    openarmx_gripper_panel \
-    openarmx_kp_kd_panel \
-    openarmx_battery_monitor \
-    openarmx_preview_bringup \
-    openarmx_ik_control_panel
-
-  build_packages "head runtime group" \
-    openarmx_head_bringup \
-    openarmx_head_joint_slider_panel \
-    openarmx_head_vision_h264
-
-  build_one_by_one "single python/tool package" \
-    openarmx_teach \
-    openarmx_teleop_vr \
-    openarmx_head_teleop_vr_pico \
-    openflex_teleop_exo \
-    openflex_teleop_exo_speed_panel \
-    openflex_gui \
-    vikit_py
-
-  # Mapping/localization packages depend on livox_ros_driver2 and sometimes on
-  # each other. Build the shared vikit pair together, then the consumers.
-  build_packages "vikit mapping support group" \
-    vikit_common \
-    vikit_ros
-
-  build_one_by_one "single mapping package" \
-    fastlio2 \
-    icp_registration \
-    hba \
-    pgo \
-    fast_livo
-
-  build_optional_one_by_one "single optional VLA package" \
-    lerobot_robot_openflex_follower_ros2 \
-    lerobot_teleoperator_openflex_leader_ros2
-
-  build_packages "integrated final group" \
-    openarmx_integrated_description \
-    swerve_navigation \
-    openarmx_integrated_bringup
 }
 
 install_openflex_environment() {
@@ -2308,8 +1783,6 @@ install_openflex() {
     echo "+ source ${ROS_SETUP}"
     echo "+ source ${WORKSPACE_DIR}/install/setup.bash if it exists"
   fi
-
-  check_installed_driver_paths
 
   if [[ "${SKIP_BUILD}" -eq 1 ]]; then
     echo "Skipping colcon build."
@@ -2358,7 +1831,6 @@ compile_openflex() {
     echo "+ source ${WORKSPACE_DIR}/install/setup.bash if it exists"
   fi
 
-  check_installed_driver_paths
   build_openflex_workspace
 
   echo
@@ -2385,9 +1857,10 @@ main() {
     environment|openflex)
       select_platform
       ;;
-    compile)
+    compile|camera|lidar)
+      # Camera/lidar edits rewrite package parameters and end with a full build.
       if [[ "${PLATFORM_OPTION_SET}" -eq 1 ]]; then
-        echo "ERROR: --compile detects the host platform automatically; do not pass --platform." >&2
+        echo "ERROR: --${MODE} detects the host platform automatically; do not pass --platform." >&2
         exit 2
       fi
       auto_detect_platform
@@ -2411,9 +1884,13 @@ main() {
       ;;
     camera)
       configure_cameras
+      echo "相机 SN 已写入各功能包参数，开始全量编译工作空间…"
+      compile_openflex
       ;;
     lidar)
       configure_lidar
+      echo "雷达 IP 已写入各功能包参数，开始全量编译工作空间…"
+      compile_openflex
       ;;
     environment)
       install_openflex_environment_only

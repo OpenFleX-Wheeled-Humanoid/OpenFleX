@@ -328,6 +328,31 @@ Vision-Language-Action (VLA) data collection and model training package based on
 
 ### 1.1 Build
 
+The deployment center's **Workspace Build** scans the current workspace's `src` for ROS packages and builds them together in dependency order. Missing optional camera or VLA directories and packages marked `COLCON_IGNORE` are omitted. Newly added ROS packages are discovered automatically. Errors in discovered packages still fail the task.
+
+From the current `openflex_ws` directory:
+
+```bash
+bash src/OpenFleX/install_openflex_drivers_and_build.sh --compile --jobs 2
+# Preview the package list and build command
+bash src/OpenFleX/install_openflex_drivers_and_build.sh --compile --dry-run
+```
+
+Workspace paths follow the script location or an explicit `OPENFLEX_WORKSPACE`. Builds use the installed system and driver dependencies; they do not download missing modules.
+
+The deployment source does not include the project unit-test directories. For a manual build, use `colcon build --base-paths src --cmake-args -DBUILD_TESTING=OFF` to skip the remaining lint checks. With `openflex_rtabmap` present, Humble hosts need `ros-humble-navigation2`, `ros-humble-rtabmap-ros`, `ros-humble-imu-filter-madgwick`, and `libxtensor-dev`. The environment installation mode includes these dependencies.
+
+Camera and lidar deployment works in two steps. The SN/IP values are first saved in the current user's `~/.openflex/cameras_config.yaml` and `lidar_config.yaml`; navigation (`openflex_rtabmap`) reads those files directly at launch. Every other system keeps its own parameters inside its package: the deployment center overwrites the SN/IP values there and then rebuilds the whole workspace so the copies under `install/` are updated. Restart the relevant feature after the build.
+
+Package parameters that are overwritten:
+
+- Cameras: `openflex_head/openarmx_head_visio_h264/config/camera_serials.yaml` (head and wrist camera SNs)
+- Chassis camera: `swerve_bringup/config/camera_serials.yaml` (`d435.launch.py`) and `swerve_navigation/config/camera_serials.yaml` (`mapping.launch.py use_camera:=true`), from `cameras.base`
+- VLA: `openflex_vla/config/cameras/cameras_config.yaml` and `cameras_config_30fps.yaml` when that module is present; only each camera's `serial_no` line changes, comments and other settings are kept
+- Lidar: `livox_ros_driver2/config/MID360_config.json` (host IP and MID-360 device IP), used directly by the Livox viewer, `msg_MID360_launch.py`, `rviz_MID360_launch.py` and the legacy `swerve_navigation` entry points.
+
+Only SN/IP fields already present in those files are changed; ports, point format, extrinsics and other settings are kept.
+
 If you are using the officially configured host, you can skip this chapter and read : [openflex-documentation(Basic).md](openflex-documentation(Basic).md) directly.
 
 ---
