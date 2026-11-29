@@ -103,6 +103,7 @@ git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/hardware_se
 git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/mapping_localization_layer.git
 git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/motion_control_layer.git
 git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/navigation_layer.git
+git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/openflex_rtabmap.git
 git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/system_bringup_layer.git
 git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/tools_common_layer.git
 cd ..
@@ -134,15 +135,15 @@ python3 -m pip install openarmx_arm_driver -i https://mirrors.tuna.tsinghua.edu.
 Then add execute permission to the install script:
 
 ```bash
-cd ~/openflex_all/openflex_ws/src/OpenFlex
+cd ~/openflex_all/openflex_ws/src/OpenFleX
 chmod +x ./install_openflex_drivers_and_build.sh
 ```
 
-Run the installation script. The script installs local dependency packages from `~/openflex_all/openflex_drivers`, builds ROS packages in dependency groups, and creates the desktop console shortcut.
+Run the installation script. The script installs local dependency packages from `~/openflex_all/openflex_drivers`, syncs source components including `openflex_rtabmap`, builds the workspace in dependency order, and creates the desktop console shortcut.
 
 ```bash
-cd ~/openflex_all/openflex_ws/src/OpenFlex
-./install_openflex_drivers_and_build.sh
+cd ~/openflex_all/openflex_ws/src/OpenFleX
+./install_openflex_drivers_and_build.sh --openflex
 ```
 
 ***
@@ -305,7 +306,7 @@ the shortcut name is `OpenFlex 控制台`.
 
 #### 3.1.3 Function Areas
 
-The GUI currently contains 6 function areas:
+The table lists the main controls.
 
 | Area | Buttons / Options | Actual behavior |
 | --- | --- | --- |
@@ -315,6 +316,10 @@ The GUI currently contains 6 function areas:
 | VR teleoperation | `Start VR Teleoperation`, `Stop`, `VR controls chassis velocity` | Starts `openarmx_integrated_bringup integrated_vr_teleop.launch.py`. If chassis velocity is checked, it passes `vr_chassis:=true`; otherwise it passes `vr_chassis:=false` |
 | Keyboard chassis control | `Start Keyboard Chassis Control`, `Stop` | Starts `swerve_bringup swerve_teleop.py` for keyboard chassis teleoperation |
 | Battery display | `Show Battery`, `Stop` | Configures battery serial permission and starts `openarmx_battery_monitor auto_pack_overlay.launch.py` |
+| Deployment Center | `Lidar Configuration`, `Camera Configuration`, `Workspace Build` | Saves the MID-360 network settings and the base camera serial number and builds the workspace when needed |
+| Navigation | `Map`, `Edit`, `Export`, `Start Navigation` | Uses `openflex_rtabmap` for mapping, map editing, and navigation |
+
+Configure the LiDAR and base camera in **Deployment Center**, enable CAN, and stop any running chassis control or sensor previews. Open **Navigation**, click **+** to create a map, then click **Map** and drive the base in RViz. When finished, click **Stop**, then **Edit** and **Export**. Select the exported map and the desired modes, click **Start Navigation**, and check the robot pose in RViz before sending a **Nav2 Goal**.
 
 #### 3.1.4 Whole-Body Control Command
 
@@ -542,9 +547,7 @@ src/
 │   ├── hardware_sensor_layer/swerve_hardware/
 │   ├── motion_control_layer/swerve_controller/
 │   ├── system_bringup_layer/swerve_bringup/
-│   ├── navigation_layer/swerve_navigation/
-│   ├── navigation_layer/nmpc_controller/
-│   └── mapping_localization_layer/
+│   └── openflex_rtabmap/          ← Mapping, relocalization, and navigation
 ├── openflex_lift_slide/           ← Lift-slide subsystem (Chapter 7)
 │   ├── lift_slide_description/
 │   ├── lift_slide_driver/
@@ -988,16 +991,17 @@ Published topic: `/odom`, at 50 Hz.
 
 ### 6.7 Controller Parameters
 
-**Config location:** `src/openflex_chassis/system_bringup_layer/swerve_bringup/config/`
+Mapping and navigation start the base with `openflex_rtabmap/launch/hardware.launch.py`. Both load `swerve_bringup/config/controllers_navigation.yaml` and read the wheel radius and module positions from `swerve_description/config/chassis_version_6.0.yaml` at launch.
 
-| Parameter | Navigation mode | Mapping mode | Description |
-| --- | --- | --- | --- |
-| `enable_odom_tf` | false | true | Whether to publish odom→base_link TF |
-| `max_wheel_speed` | 1.2 | 2.0 | Wheel speed limit, m/s |
-| `wheel_accel_limit` | 1.0 | 1.2 | Acceleration limit |
-| `cmd_vel_timeout` | 0.5 | 0.5 | Stop on command timeout |
-| `steering_align_threshold` | 0.08 | 0.08 | Steering alignment threshold, rad |
-| `steering_stop_threshold` | 0.90 | 0.90 | Single-wheel drive stop threshold |
+| Parameter | Effective value | Description |
+| --- | --- | --- |
+| `cmd_vel_topic` | `/rtabmap/cmd_vel_final` | Launch override for the final base velocity command |
+| `enable_odom_tf` | `false` | RTAB-Map odometry provides TF during mapping. The EKF provides `odom → base_link` during navigation. |
+| `max_wheel_speed` | 1.2 m/s | Individual wheel speed limit |
+| `wheel_accel_limit` | 1.0 m/s² | Wheel speed rate limit |
+| `cmd_vel_timeout` | 0.4 s | Base command timeout |
+| `steering_align_threshold` | 0.08 rad | Steering alignment threshold |
+| `steering_stop_threshold` | 0.90 rad | Individual wheel drive stop threshold |
 
 ***
 

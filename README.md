@@ -55,10 +55,10 @@ openflex_all/
         │   ├── openflex_gui/
         │   └── openflex_manager/
         ├── openflex_chassis/            # Chassis subsystem
-        │   ├── swerve_bringup/
-        │   ├── swerve_hardware/
-        │   ├── livox_ros_driver2/
-        │   └── swerve_navigation/
+        │   ├── system_bringup_layer/swerve_bringup/
+        │   ├── hardware_sensor_layer/swerve_hardware/
+        │   ├── hardware_sensor_layer/livox_ros_driver2/
+        │   └── openflex_rtabmap/
         ├── openflex_lift_slide/         # Lift column subsystem
         │   ├── lift_slide_hardware/
         │   ├── lift_slide_description/
@@ -140,17 +140,14 @@ OpenFlex full-body humanoid robot integrated system that combines dual arms, cha
 ## 2. openflex_chassis
 
 **Overview**
-OpenFlex mobile chassis and sensor subsystem, featuring 4-wheel independent swerve drive with integrated Livox MID-360 LiDAR, supporting FAST-LIO2 SLAM and Nav2 autonomous navigation.
+OpenFlex mobile chassis and sensor subsystem, featuring 4-wheel independent swerve drive with integrated Livox MID-360 LiDAR, supporting RTAB-Map mapping and Nav2 autonomous navigation.
 
 **Contents**
 - `swerve_bringup`: Chassis system launch files and controller configuration
 - `swerve_hardware`: 4-wheel Swerve Drive hardware interface (RS06 steering motors + UM hub motors)
 - `swerve_description`: Chassis URDF model
 - `livox_ros_driver2`: Livox MID-360 LiDAR driver (with integrated user config auto-loading)
-- `swerve_navigation`: SLAM mapping and Nav2 navigation configuration
-  - FAST-LIO2 real-time mapping (with PGO loop closure)
-  - ICP localization
-  - Nav2 autonomous navigation and obstacle avoidance
+- `openflex_rtabmap`: RTAB-Map mapping and relocalization, map editing through the Control Center, and autonomous navigation with Nav2
 - CAN communication: can4 (drive motors) + can5 (steering motors)
 
 **Use Cases**
@@ -161,11 +158,8 @@ OpenFlex mobile chassis and sensor subsystem, featuring 4-wheel independent swer
 
 **Technical Features**
 - Swerve Drive algorithm for omnidirectional movement
-- User config auto-loading (`~/.openflex/lidar_config.yaml`)
-- Simplified LiDAR IP configuration (only last 2 digits required)
-- FAST-LIO2 high-precision real-time mapping
-- PGO loop closure detection for map optimization
-- Nav2 DWB local planner
+- RTAB-Map mapping with the MID-360 LiDAR and base RGB-D camera
+- SE(2) path planning and MPPI control with Nav2
 
 ---
 
@@ -274,27 +268,9 @@ Pico VR device pose bridge package that receives VR controller data via UDP and 
 
 ---
 
-## 7. openflex_moveit_nav2
+## 7. openflex_rtabmap
 
-**Overview**
-OpenFlex's MoveIt2 motion planning and Nav2 navigation integration package, providing full-body coordinated motion planning and autonomous navigation capabilities.
-
-**Contents**
-- Dual-arm MoveIt2 configuration
-- Nav2 navigation parameter configuration
-- Full-body coordination planning interface
-- Mobile manipulation integration
-
-**Use Cases**
-- Dual-arm trajectory planning and collision avoidance
-- Mobile chassis autonomous navigation
-- Mobile manipulation tasks (navigation + grasping)
-
-**Technical Features**
-- MoveIt2 OMPL planner
-- Nav2 DWB controller
-- Full-body collision detection
-- Real-time replanning
+Use the OpenFlex Control Center or the terminal to create, edit, and export maps, then send a single goal or a route in RViz. Choose camera-assisted or LiDAR-only relocalization and omnidirectional or heading-forward motion. See the [navigation user guide](https://github.com/OpenFleX-Wheeled-Humanoid/openflex_rtabmap/blob/v1.0_basic/README.md) for instructions.
 
 ---
 

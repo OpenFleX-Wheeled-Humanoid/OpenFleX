@@ -55,10 +55,10 @@ openflex_all/
         │   ├── openflex_gui/
         │   └── openflex_manager/
         ├── openflex_chassis/            # 底盘子系统
-        │   ├── swerve_bringup/
-        │   ├── swerve_hardware/
-        │   ├── livox_ros_driver2/
-        │   └── swerve_navigation/
+        │   ├── system_bringup_layer/swerve_bringup/
+        │   ├── hardware_sensor_layer/swerve_hardware/
+        │   ├── hardware_sensor_layer/livox_ros_driver2/
+        │   └── openflex_rtabmap/
         ├── openflex_lift_slide/         # 升降台子系统
         │   ├── lift_slide_hardware/
         │   ├── lift_slide_description/
@@ -73,8 +73,7 @@ openflex_all/
         │   ├── openarmx_head_hardware/
         │   └── openarmx_head_description/
         ├── openflex_vr_bridge/          # VR姿态桥接
-        ├── openflex_EXO/                # 外骨骼遥操作
-        └── openflex_moveit_nav2/        # MoveIt2和Nav2
+        └── openflex_EXO/                # 外骨骼遥操作
 ```
 
 ## 产品参数
@@ -139,17 +138,14 @@ OpenFlex 全身人形机器人集成系统，整合双臂、底盘、升降台�
 ## 2. openflex_chassis
 
 **概述**
-OpenFlex移动底盘与传感器子系统，采用四轮独立转向全向驱动，集成Livox MID-360激光雷达，支持FAST-LIO2 SLAM和Nav2自主导航。
+OpenFlex移动底盘与传感器子系统，采用四轮独立转向全向驱动，集成Livox MID-360激光雷达，支持 RTAB-Map 建图和 Nav2 自主导航。
 
 **包含内容**
 - `swerve_bringup`：底盘系统启动文件和控制器配置
 - `swerve_hardware`：四轮Swerve Drive硬件接口（RS06转向电机+UM轮毂电机）
 - `swerve_description`：底盘URDF模型
 - `livox_ros_driver2`：Livox MID-360激光雷达驱动（已集成用户配置自动读取）
-- `swerve_navigation`：SLAM建图和Nav2导航配置
-  - FAST-LIO2实时建图（带PGO回环检测）
-  - ICP定位
-  - Nav2自主导航和避障
+- `openflex_rtabmap` 提供 RTAB-Map 建图与重定位、控制中心地图编辑和 Nav2 自主导航
 - CAN通信：can4（驱动电机）+ can5（转向电机）
 
 **应用场景**
@@ -160,11 +156,8 @@ OpenFlex移动底盘与传感器子系统，采用四轮独立转向全向驱动
 
 **技术特性**
 - Swerve Drive算法实现全向移动
-- 用户配置自动读取（`~/.openflex/lidar_config.yaml`）
-- 雷达IP配置简化（只需输入最后2位数字）
-- FAST-LIO2高精度实时建图
-- PGO回环检测优化地图
-- Nav2 DWB局部规划器
+- 使用 MID-360 激光雷达和底盘 RGB-D 相机进行 RTAB-Map 建图
+- 使用 Nav2 的 SE(2) 规划和 MPPI 控制
 
 ---
 
@@ -273,27 +266,9 @@ Pico VR设备姿态桥接包，通过UDP接收VR手柄数据并发布为ROS 2话
 
 ---
 
-## 7. openflex_moveit_nav2
+## 7. openflex_rtabmap
 
-**概述**
-OpenFlex的MoveIt2运动规划和Nav2导航集成包，提供全身协调的运动规划和自主导航能力。
-
-**包含内容**
-- 双臂MoveIt2配置
-- Nav2导航参数配置
-- 全身协调规划接口
-- 移动操作集成
-
-**应用场景**
-- 双臂轨迹规划和避障
-- 移动底盘自主导航
-- 移动操作任务（导航+抓取）
-
-**技术特性**
-- MoveIt2 OMPL规划器
-- Nav2 DWB控制器
-- 全身碰撞检测
-- 实时重规划
+使用 OpenFlex 控制中心或终端完成建图、地图编辑与导出，并在 RViz 发送单点目标或多点路线。导航时可选相机辅助重定位或纯雷达重定位，底盘可选全向模式或朝前模式。操作步骤见[新版导航使用指南](https://github.com/OpenFleX-Wheeled-Humanoid/openflex_rtabmap/blob/v1.0_basic/README_ZH.md)。
 
 ---
 

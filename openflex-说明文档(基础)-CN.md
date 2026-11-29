@@ -103,6 +103,7 @@ git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/hardware_se
 git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/mapping_localization_layer.git
 git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/motion_control_layer.git
 git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/navigation_layer.git
+git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/openflex_rtabmap.git
 git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/system_bringup_layer.git
 git clone -b v1.0_basic https://github.com/OpenFleX-Wheeled-Humanoid/tools_common_layer.git
 cd ..
@@ -133,15 +134,15 @@ python3 -m pip install openarmx_arm_driver -i https://mirrors.tuna.tsinghua.edu.
 
 给脚本添加执行权限，先执行：
 ```
-cd ~/openflex_all/openflex_ws/src/OpenFlex
+cd ~/openflex_all/openflex_ws/src/OpenFleX
 chmod +x ./install_openflex_drivers_and_build.sh
 ```
 
-执行安装脚本。该脚本会安装 `~/openflex_all/openflex_drivers` 中的本地依赖包，按依赖关系分组编译 ROS 包，并创建桌面控制台快捷方式。
+执行安装脚本。该脚本会安装 `~/openflex_all/openflex_drivers` 中的本地依赖包，同步各源码组件（包括 `openflex_rtabmap`），按依赖顺序编译工作空间，并创建桌面控制台快捷方式。
 
 ```bash
-cd ~/openflex_all/openflex_ws/src/OpenFlex
-./install_openflex_drivers_and_build.sh
+cd ~/openflex_all/openflex_ws/src/OpenFleX
+./install_openflex_drivers_and_build.sh --openflex
 ```
 
 ***
@@ -307,7 +308,7 @@ ros2 run openflex_gui openflex_gui
 
 #### 3.1.3 功能区
 
-GUI 当前包含 6 个功能区：
+控制台的主要功能如下。
 
 | 功能区    | 按钮 / 选项                     | 实际作用                                                                                  |
 | ------ | --------------------------- | ------------------------------------------------------------------------------------- |
@@ -317,6 +318,10 @@ GUI 当前包含 6 个功能区：
 | VR 遥操作 | `启动 VR 遥操作`、`停止`、`vr控制底盘速度` | 启动 `openarmx_integrated_bringup integrated_vr_teleop.launch.py`；勾选底盘速度选项时传入 `vr_chassis:=true`，否则传入 `vr_chassis:=false` |
 | 键盘底盘控制 | `启动键盘底盘控制`、`停止`             | 启动 `swerve_bringup swerve_teleop.py`，用于键盘控制底盘移动                                      |
 | 电量显示   | `显示电量`、`停止`                 | 配置电池串口权限并启动 `openarmx_battery_monitor auto_pack_overlay.launch.py`                    |
+| 部署中心 | `雷达配置`、`相机配置`、`工作空间编译` | 保存 MID-360 的网络参数和底盘相机序列号，必要时编译工作空间 |
+| 导航 | `建图`、`编辑`、`导出`、`开启导航` | 通过 `openflex_rtabmap` 完成建图、修图和导航 |
+
+在 **部署中心** 配置雷达和底盘相机，启用 CAN，并停止正在运行的底盘控制或传感器预览。打开 **导航**，点击 **＋** 新建地图，再点 **建图** 并在 RViz 驾驶底盘。完成后点击 **停止**，进入 **编辑** 并 **导出**。选中导出的地图和所需模式后点击 **开启导航**，在 RViz 确认位置和朝向，再用 **Nav2 Goal** 设置目标。
 
 #### 3.1.4 整机控制命令
 
@@ -544,9 +549,7 @@ src/
 │   ├── hardware_sensor_layer/swerve_hardware/
 │   ├── motion_control_layer/swerve_controller/
 │   ├── system_bringup_layer/swerve_bringup/
-│   ├── navigation_layer/swerve_navigation/
-│   ├── navigation_layer/nmpc_controller/
-│   └── mapping_localization_layer/
+│   └── openflex_rtabmap/          ← 建图、重定位与自主导航
 ├── openflex_lift_slide/           ← 升降台子系统（第七章）
 │   ├── lift_slide_description/
 │   ├── lift_slide_driver/
@@ -990,16 +993,17 @@ y += (vx*sin(mid_heading) + vy*cos(mid_heading)) * dt
 
 ### 6.7 控制器参数详解
 
-**配置文件位置：** `src/openflex_chassis/system_bringup_layer/swerve_bringup/config/`
+新版建图和导航通过 `openflex_rtabmap/launch/hardware.launch.py` 启动底盘，均加载 `swerve_bringup/config/controllers_navigation.yaml`。启动时从 `swerve_description/config/chassis_version_6.0.yaml` 读取轮径和轮组位置。
 
-| 参数                         | 导航模式  | 建图模式 | 说明                      |
-| -------------------------- | ----- | ---- | ----------------------- |
-| `enable_odom_tf`           | false | true | 是否发布 odom→base\_link TF |
-| `max_wheel_speed`          | 1.2   | 2.0  | 轮速上限 m/s                |
-| `wheel_accel_limit`        | 1.0   | 1.2  | 加速度限制                   |
-| `cmd_vel_timeout`          | 0.5   | 0.5  | 指令超时停车                  |
-| `steering_align_threshold` | 0.08  | 0.08 | 转向对齐阈值 rad              |
-| `steering_stop_threshold`  | 0.90  | 0.90 | 单轮停止驱动阈值                |
+| 参数 | 建图和导航生效值 | 说明 |
+| --- | --- | --- |
+| `cmd_vel_topic` | `/rtabmap/cmd_vel_final` | 启动时覆盖为底盘最终速度指令话题 |
+| `enable_odom_tf` | `false` | 建图由 RTAB-Map 里程计链路提供 TF，导航由 EKF 提供 `odom → base_link` |
+| `max_wheel_speed` | 1.2 m/s | 单轮速度上限 |
+| `wheel_accel_limit` | 1.0 m/s² | 轮速变化率上限 |
+| `cmd_vel_timeout` | 0.4 s | 底盘速度指令超时 |
+| `steering_align_threshold` | 0.08 rad | 转向对齐阈值 |
+| `steering_stop_threshold` | 0.90 rad | 单轮停止驱动阈值 |
 
 ***
 
