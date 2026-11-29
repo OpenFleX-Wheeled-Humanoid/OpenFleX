@@ -1128,7 +1128,7 @@ install_system_build_dependencies() {
   )
   local python_packages=(
     python-can
-    pyside6
+    PySide6==6.11.2
     openarmx_arm_driver
     casadi
     numpy==1.26.4
