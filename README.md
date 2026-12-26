@@ -371,7 +371,7 @@ This package is part of the OpenFlex full-body humanoid robot platform ecosystem
 
 | Contact | Information |
 |---------|-------------|
-| 📧 Email | openarmrobot@gmail.com |
+| 📧 Email | wangxunyue1@163.com |
 | 📱 Phone/WeChat | +86-17746530375 |
 | 🌐 Website | https://openarmx.com/ |
 | 🌐 Docs | http://docs.openarmx.com/ |
